@@ -34,6 +34,13 @@ const api: IpcApi = {
     return ipcRenderer.invoke(IPC_CHANNELS.SAVE_SETTINGS, key, value)
   },
 
+  getDownloadHistory: () => {
+    return ipcRenderer.invoke(IPC_CHANNELS.GET_DOWNLOAD_HISTORY)
+  },
+  addDownloadHistory: (item) => {
+    return ipcRenderer.invoke(IPC_CHANNELS.ADD_DOWNLOAD_HISTORY, item)
+  },
+
   // Auto Updater
   checkForUpdates: () => {
     return ipcRenderer.invoke(IPC_CHANNELS.CHECK_FOR_UPDATES)

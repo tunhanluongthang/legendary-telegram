@@ -13,6 +13,7 @@ import {
 import { useState, useEffect, useRef } from 'react'
 import { FolderOpen, Download, Check, AlertCircle, Loader2 } from 'lucide-react'
 import { IAwemeItem } from '@shared/types/tiktok.type'
+import { IDownloadHistoryItem } from '@shared/types/download-history.type'
 import { showErrorToast } from '@renderer/lib/toast'
 
 interface IDownloadItem {
@@ -29,6 +30,9 @@ const SingleDownloader = () => {
   const [fileNameFormat, setFileNameFormat] = useState<Set<string>>(new Set(['ID']))
   const [isProcessing, setIsProcessing] = useState(false)
   const [downloadQueue, setDownloadQueue] = useState<IDownloadItem[]>([])
+  const [downloadedItems, setDownloadedItems] = useState<Set<string>>(new Set())
+
+  const getHistoryKey = (item: IAwemeItem) => `${item.id}:${item.type}`
 
   // Refs for processing loop
   const isCancelledRef = useRef(false)
@@ -37,6 +41,13 @@ const SingleDownloader = () => {
   useEffect(() => {
     window.api.getDefaultDownloadPath().then(({ data: path }) => {
       if (path) setFolderPath(path)
+    })
+
+    window.api.getDownloadHistory().then((response) => {
+      if (response.success) {
+        const keys = new Set(response.data.map((entry) => `${entry.id}:${entry.type}`))
+        setDownloadedItems(keys)
+      }
     })
   }, [])
 
@@ -69,39 +80,71 @@ const SingleDownloader = () => {
 
   const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  const downloadItem = async (dataItem: IAwemeItem, itemId: string, targetFolder: string) => {
+  const downloadItem = async (
+    dataItem: IAwemeItem,
+    itemId: string,
+    targetFolder: string
+  ): Promise<boolean> => {
     try {
       if (dataItem.type === 'VIDEO' && dataItem.video) {
+        const fileName = getFilename(dataItem, 0, 'mp4')
         const { success } = await window.api.downloadFile({
           url: dataItem.video.mp4Uri,
-          fileName: getFilename(dataItem, 0, 'mp4'),
+          fileName,
           folderPath: targetFolder
         })
         if (!success) throw new Error('Failed to download video')
+
+        const historyItem: IDownloadHistoryItem = {
+          id: dataItem.id,
+          url: dataItem.url,
+          type: dataItem.type,
+          downloadedAt: Date.now(),
+          folderPath: targetFolder,
+          fileNames: [fileName]
+        }
+        await window.api.addDownloadHistory(historyItem)
+        setDownloadedItems((prev) => new Set(prev).add(getHistoryKey(dataItem)))
       } else if (dataItem.type === 'PHOTO' && dataItem.imagesUri) {
         const baseName = getFilename(dataItem, 0, 'jpg').replace('.jpg', '')
         const photoFolderPath = `${targetFolder}/${baseName}`
+        const fileNames: string[] = []
         await Promise.all(
           dataItem.imagesUri.map(async (u, k) => {
+            const fileName = `${k + 1}.jpg`
+            fileNames.push(fileName)
             const { success } = await window.api.downloadFile({
               url: u,
-              fileName: `${k + 1}.jpg`,
+              fileName,
               folderPath: photoFolderPath
             })
             if (!success) throw new Error('Failed to download photo')
           })
         )
+
+        const historyItem: IDownloadHistoryItem = {
+          id: dataItem.id,
+          url: dataItem.url,
+          type: dataItem.type,
+          downloadedAt: Date.now(),
+          folderPath: photoFolderPath,
+          fileNames
+        }
+        await window.api.addDownloadHistory(historyItem)
+        setDownloadedItems((prev) => new Set(prev).add(getHistoryKey(dataItem)))
       }
 
       setDownloadQueue((prev) =>
         prev.map((i) => (i.id === itemId ? { ...i, status: 'success', data: dataItem } : i))
       )
+      return true
     } catch (e) {
       setDownloadQueue((prev) =>
         prev.map((i) =>
           i.id === itemId ? { ...i, status: 'error', error: (e as Error).message } : i
         )
       )
+      return false
     } finally {
       pendingDownloadsRef.current--
       if (pendingDownloadsRef.current === 0 && isCancelledRef.current) {
@@ -130,6 +173,15 @@ const SingleDownloader = () => {
           throw new Error(detailRes.error || 'Fetch Failed')
 
         const dataItem = detailRes.data
+
+        if (downloadedItems.has(getHistoryKey(dataItem))) {
+          setDownloadQueue((prev) =>
+            prev.map((i) =>
+              i.id === item.id ? { ...i, status: 'error', error: 'Already downloaded' } : i
+            )
+          )
+          continue
+        }
 
         // Start download without waiting (fire and forget)
         pendingDownloadsRef.current++

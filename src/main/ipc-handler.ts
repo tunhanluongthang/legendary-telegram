@@ -12,12 +12,14 @@ import {
   ITiktokCredentials,
   IUserInfo
 } from '@shared/types/tiktok.type'
+import { IDownloadHistoryItem } from '@shared/types/download-history.type'
 import { ipcMain, dialog, app, BrowserWindow } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import axios from 'axios'
 import { pipeline } from 'stream/promises'
 import { autoUpdater } from 'electron-updater'
+import { DatabaseSync } from 'node:sqlite'
 
 autoUpdater.autoDownload = false
 autoUpdater.autoInstallOnAppQuit = true
@@ -148,6 +150,25 @@ const setupIpcHandlers = ({ mainWindow }: ISetupIpcHandlersOptions) => {
 
   // Settings Handlers
   const settingsPath = path.join(app.getPath('userData'), 'settings.json')
+  const downloadHistoryDbPath = path.join(app.getPath('userData'), 'download-history.sqlite')
+  const downloadHistoryDb = new DatabaseSync(downloadHistoryDbPath)
+
+  downloadHistoryDb.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS download_history (
+      id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      url TEXT NOT NULL,
+      downloaded_at INTEGER NOT NULL,
+      folder_path TEXT NOT NULL,
+      file_names TEXT NOT NULL,
+      PRIMARY KEY (id, type)
+    );
+  `)
+
+  app.once('before-quit', () => {
+    downloadHistoryDb.close()
+  })
 
   ipcMain.handle(
     IPC_CHANNELS.GET_SETTINGS,
@@ -181,6 +202,75 @@ const setupIpcHandlers = ({ mainWindow }: ISetupIpcHandlersOptions) => {
         fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2))
       } catch (error) {
         console.error('Error saving settings:', error)
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.GET_DOWNLOAD_HISTORY,
+    async (): Promise<IpcResponse<IDownloadHistoryItem[]>> => {
+      try {
+        const statement = downloadHistoryDb.prepare(
+          `SELECT id, type, url, downloaded_at, folder_path, file_names
+           FROM download_history
+           ORDER BY downloaded_at DESC`
+        )
+        const rows = statement.all()
+        const items = rows.map((row) => ({
+          id: row.id as string,
+          type: row.type as IDownloadHistoryItem['type'],
+          url: row.url as string,
+          downloadedAt: Number(row.downloaded_at),
+          folderPath: row.folder_path as string,
+          fileNames: JSON.parse(row.file_names as string) as string[]
+        }))
+        return { success: true, data: items }
+      } catch (error) {
+        return { success: false, error: 'Failed to read download history' }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.ADD_DOWNLOAD_HISTORY,
+    async (_event, item: IDownloadHistoryItem): Promise<IpcResponse<IDownloadHistoryItem[]>> => {
+      try {
+        const upsertStatement = downloadHistoryDb.prepare(
+          `INSERT INTO download_history (id, type, url, downloaded_at, folder_path, file_names)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id, type) DO UPDATE SET
+             url = excluded.url,
+             downloaded_at = excluded.downloaded_at,
+             folder_path = excluded.folder_path,
+             file_names = excluded.file_names`
+        )
+
+        upsertStatement.run(
+          item.id,
+          item.type,
+          item.url,
+          item.downloadedAt,
+          item.folderPath,
+          JSON.stringify(item.fileNames)
+        )
+
+        const statement = downloadHistoryDb.prepare(
+          `SELECT id, type, url, downloaded_at, folder_path, file_names
+           FROM download_history
+           ORDER BY downloaded_at DESC`
+        )
+        const rows = statement.all()
+        const items = rows.map((row) => ({
+          id: row.id as string,
+          type: row.type as IDownloadHistoryItem['type'],
+          url: row.url as string,
+          downloadedAt: Number(row.downloaded_at),
+          folderPath: row.folder_path as string,
+          fileNames: JSON.parse(row.file_names as string) as string[]
+        }))
+        return { success: true, data: items }
+      } catch (error) {
+        return { success: false, error: 'Failed to write download history' }
       }
     }
   )

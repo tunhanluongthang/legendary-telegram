@@ -29,8 +29,9 @@ import {
   FilterFn,
   RowSelectionState
 } from '@tanstack/react-table'
-import { useState, useMemo, useRef, useCallback } from 'react'
+import { useState, useMemo, useRef, useCallback, useEffect } from 'react'
 import { IAwemeItem, IUserInfo } from '@shared/types/tiktok.type'
+import { IDownloadHistoryItem } from '@shared/types/download-history.type'
 import { Search, Download, FolderOpen, StopCircle, ExternalLink, AlertCircle } from 'lucide-react'
 import { showErrorToast } from '@renderer/lib/toast'
 
@@ -66,6 +67,9 @@ const BulkDownloader = () => {
   const [downloading, setDownloading] = useState(false)
   const [failedItems, setFailedItems] = useState<{ item: IAwemeItem; error: string }[]>([])
   const [downloadProgress, setDownloadProgress] = useState({ current: 0, total: 0 })
+  const [downloadedItems, setDownloadedItems] = useState<Set<string>>(new Set())
+
+  const getHistoryKey = (item: IAwemeItem) => `${item.id}:${item.type}`
 
   // Custom Filter Function
   const customFilterFn: FilterFn<IAwemeItem> = (row, columnId, filterValue) => {
@@ -338,6 +342,15 @@ const BulkDownloader = () => {
     })
   })
 
+  useEffect(() => {
+    window.api.getDownloadHistory().then((response) => {
+      if (response.success) {
+        const keys = new Set(response.data.map((entry) => `${entry.id}:${entry.type}`))
+        setDownloadedItems(keys)
+      }
+    })
+  }, [])
+
   // Download Logic
   const sanitizeFilename = (name: string) => {
     // Allow Vietnamese characters and other unicode, just strip illegal Windows chars < > : " / \ | ? *
@@ -401,27 +414,48 @@ const BulkDownloader = () => {
       const downloadPromises = batch.map(async (row, batchIndex) => {
         const item = row.original
         const globalIndex = i + batchIndex
+        const historyKey = getHistoryKey(item)
 
         try {
+          if (downloadedItems.has(historyKey)) {
+            setFailedItems((prev) => [...prev, { item, error: 'Already downloaded' }])
+            return
+          }
+
           if (item.type === 'VIDEO' && item.video) {
+            const fileName = getFilename(item, globalIndex, 'mp4')
             const { success } = await window.api.downloadFile({
               url: item.video.mp4Uri,
-              fileName: getFilename(item, globalIndex, 'mp4'),
+              fileName,
               folderPath: userFolderPath
             })
             if (!success) {
               throw new Error('Failed to download video')
             }
+
+            const historyItem: IDownloadHistoryItem = {
+              id: item.id,
+              url: item.url,
+              type: item.type,
+              downloadedAt: Date.now(),
+              folderPath: userFolderPath,
+              fileNames: [fileName]
+            }
+            await window.api.addDownloadHistory(historyItem)
+            setDownloadedItems((prev) => new Set(prev).add(historyKey))
           } else if (item.type === 'PHOTO' && item.imagesUri) {
             const baseName = getFilename(item, globalIndex, 'jpg').replace('.jpg', '')
             const photoFolderPath = `${userFolderPath}/${baseName}`
+            const fileNames: string[] = []
 
             // Download photos for a single post concurrently
             await Promise.all(
               item.imagesUri.map(async (imgUrl, j) => {
+                const photoName = `${j + 1}.jpg`
+                fileNames.push(photoName)
                 const { success } = await window.api.downloadFile({
                   url: imgUrl,
-                  fileName: `${j + 1}.jpg`,
+                  fileName: photoName,
                   folderPath: photoFolderPath
                 })
                 if (!success) {
@@ -429,6 +463,17 @@ const BulkDownloader = () => {
                 }
               })
             )
+
+            const historyItem: IDownloadHistoryItem = {
+              id: item.id,
+              url: item.url,
+              type: item.type,
+              downloadedAt: Date.now(),
+              folderPath: photoFolderPath,
+              fileNames
+            }
+            await window.api.addDownloadHistory(historyItem)
+            setDownloadedItems((prev) => new Set(prev).add(historyKey))
           }
         } catch (e) {
           setFailedItems((prev) => [...prev, { item, error: (e as Error).message }])
