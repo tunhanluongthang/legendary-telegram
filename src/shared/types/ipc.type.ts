@@ -5,6 +5,7 @@ import {
   ITiktokCredentials,
   IUserInfo
 } from '@shared/types/tiktok.type'
+import { IDownloadHistoryItem } from '@shared/types/download-history.type'
 
 export interface IpcGetAwemeListOptions extends IGetAwemeListCursor {
   cookie: string
@@ -61,4 +62,10 @@ export interface IpcApi {
   // Settings
   getSettings: (key: string) => Promise<any>
   saveSettings: (key: string, value: any) => Promise<void>
+
+  // Download History
+  getDownloadHistory: () => Promise<IpcResponse<IDownloadHistoryItem[]>>
+  addDownloadHistory: (
+    item: IDownloadHistoryItem
+  ) => Promise<IpcResponse<IDownloadHistoryItem[]>>
 }
